@@ -408,11 +408,11 @@ input:focus-visible,
 .track-row::before {
     content: '';
     position: absolute;
-    left: 0;
-    top: 14px;
-    bottom: 14px;
+    left: 4px;
+    top: 16px;
+    bottom: 16px;
     width: 3px;
-    border-radius: 0 2px 2px 0;
+    border-radius: 2px;
     background-color: var(--accent);
     opacity: 0;
     transition: opacity var(--t-fast) var(--ease);
@@ -894,7 +894,7 @@ input:focus-visible,
     transform: translateX(-50%) translateY(0);
 }
 
-@media (max-width: 390px) {
+@media (max-width: 480px) {
     .btn-send-deck span {
         display: none;
     }
@@ -905,6 +905,19 @@ input:focus-visible,
         justify-content: center;
     }
 
+    .player-controls {
+        gap: 6px;
+    }
+}
+
+@media (max-width: 420px) {
+    .player-dot,
+    .player-time {
+        display: none;
+    }
+}
+
+@media (max-width: 360px) {
     .brand-sub {
         display: none;
     }
