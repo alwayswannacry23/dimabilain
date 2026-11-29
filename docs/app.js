@@ -371,14 +371,26 @@
     });
 
     // ---- Send to Chat ----
+    const urlParams = new URLSearchParams(window.location.search);
+    const botUsername = urlParams.get('bot') || 'dimaiblan_bot';
+
     function sendTrackToChat(track) {
         if (!tg) {
-            showToast('Откройте в Telegram');
+            if (track.link) {
+                navigator.clipboard?.writeText(track.link).then(() => {
+                    showToast('Ссылка скопирована');
+                }).catch(() => {
+                    showToast('Откройте в Telegram');
+                });
+            } else {
+                showToast('Откройте в Telegram');
+            }
             return;
         }
 
         const data = JSON.stringify({
             type: 'track',
+            id: track.id,
             title: track.title,
             artist: track.artist,
             album: track.album || '',
@@ -388,17 +400,30 @@
         });
 
         try {
-            tg.sendData(data);
-            haptic('notification', 'success');
-        } catch (err) {
-            // Fallback: copy link
-            if (track.link) {
-                navigator.clipboard?.writeText(track.link).then(() => {
-                    showToast('Ссылка скопирована');
-                }).catch(() => {
-                    showToast('Не удалось отправить');
-                });
+            // tg.sendData only works when launched from a ReplyKeyboardMarkup button (where initData is empty).
+            if (!tg.initData && tg.platform && tg.platform !== 'unknown') {
+                tg.sendData(data);
+                haptic('notification', 'success');
+                return;
             }
+
+            // When launched from MenuButton or InlineButton, trigger deep link in the bot chat.
+            if (track.id && botUsername) {
+                haptic('notification', 'success');
+                tg.openTelegramLink(`https://t.me/${encodeURIComponent(botUsername)}?start=track_${encodeURIComponent(track.id)}`);
+                return;
+            }
+        } catch (err) {
+            console.error('Send error:', err);
+        }
+
+        // Fallback: copy link
+        if (track.link) {
+            navigator.clipboard?.writeText(track.link).then(() => {
+                showToast('Ссылка скопирована');
+            }).catch(() => {
+                showToast('Не удалось отправить');
+            });
         }
     }
 

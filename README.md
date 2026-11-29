@@ -1,53 +1,43 @@
-# 🎵 Music Search — Telegram Mini App
+# 🎵 Music Search — Telegram Mini App & Bot
 
-Красивый Telegram бот с Mini App для поиска музыки через Deezer API.
+Красивый Telegram-бот (**@dimaiblan_bot**) с встроенным **Mini App (TMA)** для поиска музыки через Deezer API.
 
 ## ✨ Возможности
 
-- 🎧 **Mini App** — стильный поиск музыки с превью
-- 🔍 **Inline режим** — быстрый поиск в любом чате
-- 🎵 **30-сек превью** — слушай прямо в Telegram
-- 📱 **Адаптивный дизайн** — идеально на любом устройстве
-- 🌙 **Тёмная тема** — поддержка тем Telegram
+- 🎧 **Mini App (TMA)** — стильный поиск с 30-секундными превью, живым поиском, тегами и отправкой трека в чат
+- 💬 **Поиск прямо в чате** — просто напиши название трека или артиста (или `/search <запрос>`) и выбери нужный трек кнопкой
+- 🔍 **Inline режим** — быстрый поиск в любом чате (`@dimaiblan_bot запрос`, после включения `/setinline` в `@BotFather`)
+- 🌐 **Авто-определение прокси** — на Windows автоматически подхватывает системный прокси (если `api.telegram.org` заблокирован напрямую), либо использует `PROXY_URL` из `.env`
+- 🌙 **Адаптивный дизайн** — автоматическая поддержка тем Telegram + haptic feedback
 
-## 🚀 Быстрый старт
+## 🌐 Mini App (GitHub Pages)
 
-### 1. Создай бота
-- Открой [@BotFather](https://t.me/BotFather) в Telegram
-- Отправь `/newbot` и следуй инструкциям
-- Сохрани токен бота
+- **URL:** https://alwayswannacry23.github.io/dimabilain/
 
-### 2. Настрой бота
+## 🚀 Быстрый запуск
+
+### 1. Настройка `.env`
 ```bash
 cd bot
 cp .env.example .env
-# Отредактируй .env — укажи BOT_TOKEN и WEBAPP_URL
+# Укажи BOT_TOKEN (и при необходимости PROXY_URL)
 ```
 
-### 3. Установи зависимости
+### 2. Установка зависимостей и запуск
+На Windows можно просто запустить двойным кликом [`bot/start_bot.bat`](bot/start_bot.bat), либо вручную:
 ```bash
+cd bot
 pip install -r requirements.txt
-```
-
-### 4. Запусти
-```bash
 python bot.py
 ```
-
-## 🌐 TMA (Mini App)
-
-Файлы Mini App находятся в папке `docs/` и хостятся на GitHub Pages.
-
-**URL:** `https://alwayswannacry23.github.io/dimabilain/`
 
 ## 🛠 Стек
 
 | Компонент | Технология |
 |-----------|-----------|
-| Mini App  | HTML, CSS, Vanilla JS |
-| Bot       | Python, aiogram 3.x |
-| API       | Deezer (бесплатный) |
-| Хостинг TMA | GitHub Pages |
+| Mini App  | HTML, CSS, Vanilla JS (GitHub Pages) |
+| Bot       | Python, aiogram 3.x, aiohttp, aiohttp-socks |
+| API       | Deezer API |
 
 ## 📁 Структура
 
@@ -58,13 +48,10 @@ python bot.py
 │   └── app.js
 ├── bot/               # Telegram Bot
 │   ├── bot.py
+│   ├── start_bot.bat  # Быстрый запуск с автоперезапуском
 │   ├── requirements.txt
 │   ├── .env.example
-│   └── .env           # (создай сам)
+│   └── .env           # Локальные секреты (не в git)
 ├── .gitignore
 └── README.md
 ```
-
-## 📄 Лицензия
-
-MIT

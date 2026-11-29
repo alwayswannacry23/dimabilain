@@ -753,9 +753,9 @@ body::before {
     position: absolute;
     inset: -4px;
     border-radius: calc(var(--radius-sm) + 4px);
-    background: inherit;
+    background: var(--accent-gradient);
     filter: blur(12px);
-    opacity: 0.3;
+    opacity: 0.35;
     z-index: -1;
 }
 
