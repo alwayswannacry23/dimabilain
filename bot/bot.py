@@ -19,6 +19,7 @@ from aiogram.types import (
     InputTextMessageContent,
     MenuButtonWebApp,
 )
+from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from dotenv import load_dotenv
 import aiohttp
@@ -31,7 +32,7 @@ WEBAPP_URL = os.getenv("WEBAPP_URL", "")
 if not BOT_TOKEN:
     raise ValueError("BOT_TOKEN is required! Set it in .env file")
 
-bot = Bot(token=BOT_TOKEN, default=types.base.DefaultBotProperties(parse_mode=ParseMode.HTML))
+bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp = Dispatcher()
 
 logger = logging.getLogger(__name__)
