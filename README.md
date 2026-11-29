@@ -38,7 +38,7 @@ python bot.py
 
 Файлы Mini App находятся в папке `docs/` и хостятся на GitHub Pages.
 
-**URL:** `https://your-username.github.io/dimabilain/`
+**URL:** `https://alwayswannacry23.github.io/dimabilain/`
 
 ## 🛠 Стек
 
