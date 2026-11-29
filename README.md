@@ -1,57 +1,40 @@
-# 🎵 Music Search — Telegram Mini App & Bot
+# Дима Билайн — Поиск музыки (Telegram Bot + TMA)
 
-Красивый Telegram-бот (**@dimaiblan_bot**) с встроенным **Mini App (TMA)** для поиска музыки через Deezer API.
+Telegram-бот (**@dimaiblan_bot**) со встроенным Mini App для поиска и прослушивания музыки через Deezer API.
 
-## ✨ Возможности
+## Возможности
 
-- 🎧 **Mini App (TMA)** — стильный поиск с 30-секундными превью, живым поиском, тегами и отправкой трека в чат
-- 💬 **Поиск прямо в чате** — просто напиши название трека или артиста (или `/search <запрос>`) и выбери нужный трек кнопкой
-- 🔍 **Inline режим** — быстрый поиск в любом чате (`@dimaiblan_bot запрос`, после включения `/setinline` в `@BotFather`)
-- 🌐 **Авто-определение прокси** — на Windows автоматически подхватывает системный прокси (если `api.telegram.org` заблокирован напрямую), либо использует `PROXY_URL` из `.env`
-- 🌙 **Адаптивный дизайн** — автоматическая поддержка тем Telegram + haptic feedback
+- **Mini App (TMA)** — поиск по каталогу Deezer, живой чарт на стартовом экране, 30-секундные аудиопревью со скраббером, тёмная и светлая темы, отправка трека в чат и шеринг в группы
+- **Личные чаты** — можно писать название трека обычным текстом, использовать `/search`, `/chart` или открыть Mini App кнопкой меню
+- **Групповые чаты** — работает в группах через `/search название`, `/m название`, `/chart` или упоминание `@dimaiblan_bot название`
+- **Inline режим** — быстрая отправка треков в любом чате через `@dimaiblan_bot запрос` (после включения `/setinline` в `@BotFather`)
+- **Авто-прокси на Windows** — автоматически подхватывает включённый системный прокси Windows, если прямой доступ к `api.telegram.org` ограничен
 
-## 🌐 Mini App (GitHub Pages)
+## Mini App (GitHub Pages)
 
 - **URL:** https://alwayswannacry23.github.io/dimabilain/
 
-## 🚀 Быстрый запуск
+## Запуск бота
 
 ### 1. Настройка `.env`
 ```bash
 cd bot
 cp .env.example .env
-# Укажи BOT_TOKEN (и при необходимости PROXY_URL)
 ```
+Укажите `BOT_TOKEN` и `WEBAPP_URL` (и при необходимости `PROXY_URL`).
 
-### 2. Установка зависимостей и запуск
-На Windows можно просто запустить двойным кликом [`bot/start_bot.bat`](bot/start_bot.bat), либо вручную:
+### 2. Запуск
+На Windows запустите [`bot/start_bot.bat`](bot/start_bot.bat) или вручную:
 ```bash
 cd bot
 pip install -r requirements.txt
 python bot.py
 ```
 
-## 🛠 Стек
+## Стек
 
 | Компонент | Технология |
-|-----------|-----------|
-| Mini App  | HTML, CSS, Vanilla JS (GitHub Pages) |
-| Bot       | Python, aiogram 3.x, aiohttp, aiohttp-socks |
-| API       | Deezer API |
-
-## 📁 Структура
-
-```
-├── docs/              # TMA (GitHub Pages)
-│   ├── index.html
-│   ├── style.css
-│   └── app.js
-├── bot/               # Telegram Bot
-│   ├── bot.py
-│   ├── start_bot.bat  # Быстрый запуск с автоперезапуском
-│   ├── requirements.txt
-│   ├── .env.example
-│   └── .env           # Локальные секреты (не в git)
-├── .gitignore
-└── README.md
-```
+|---|---|
+| Mini App | HTML, CSS, Vanilla JS (GitHub Pages) |
+| Бот | Python, aiogram 3.x, aiohttp, aiohttp-socks |
+| Каталог | Deezer API |

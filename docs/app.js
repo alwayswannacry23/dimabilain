@@ -1,5 +1,5 @@
 /* ============================================
-   MUSIC SEARCH TMA — Application Logic
+   Дима Билайн — Music Search TMA Logic
    ============================================ */
 
 (function () {
@@ -7,119 +7,84 @@
 
     // ---- Telegram WebApp Init ----
     const tg = window.Telegram?.WebApp;
+    const urlParams = new URLSearchParams(window.location.search);
+    const botUsername = urlParams.get('bot') || 'dimaiblan_bot';
+    const supportsInline = urlParams.get('inline') === '1';
+
+    function applyTheme() {
+        const isLight = tg?.colorScheme === 'light' ||
+            (!tg && window.matchMedia?.('(prefers-color-scheme: light)').matches);
+
+        document.body.classList.toggle('tg-light', Boolean(isLight));
+
+        const headerBg = isLight ? '#efe9df' : '#12110f';
+        const pageBg = isLight ? '#f7f4ee' : '#161513';
+        try {
+            tg?.setHeaderColor?.(headerBg);
+            tg?.setBackgroundColor?.(pageBg);
+        } catch (_) { /* older Telegram clients */ }
+    }
+
     if (tg) {
         tg.ready();
         tg.expand();
-        tg.enableClosingConfirmation();
-
-        // Apply Telegram theme
-        const tp = tg.themeParams;
-        if (tp) {
-            const root = document.documentElement;
-            if (tp.bg_color) root.style.setProperty('--bg-primary', tp.bg_color);
-            if (tp.secondary_bg_color) root.style.setProperty('--bg-secondary', tp.secondary_bg_color);
-            if (tp.text_color) root.style.setProperty('--text-primary', tp.text_color);
-            if (tp.hint_color) root.style.setProperty('--text-secondary', tp.hint_color);
-            if (tp.button_color) {
-                root.style.setProperty('--accent', tp.button_color);
-                root.style.setProperty('--accent-gradient', `linear-gradient(135deg, ${tp.button_color}, ${tp.button_color})`);
-            }
-
-            // Detect light theme
-            if (tg.colorScheme === 'light') {
-                document.body.classList.add('tg-light');
-            }
-        }
+        tg.onEvent?.('themeChanged', applyTheme);
     }
+    applyTheme();
 
     // ---- DOM Elements ----
     const $ = (sel) => document.querySelector(sel);
     const searchInput = $('#search-input');
     const clearBtn = $('#clear-btn');
-    const stateWelcome = $('#state-welcome');
+    const filterStrip = $('#filter-strip');
     const stateLoading = $('#state-loading');
     const stateResults = $('#state-results');
     const stateEmpty = $('#state-empty');
     const stateError = $('#state-error');
+    const sectionTitle = $('#section-title');
     const resultsList = $('#results-list');
     const resultsCount = $('#results-count');
     const retryBtn = $('#retry-btn');
+    const emptyResetBtn = $('#empty-reset-btn');
+    const mainEl = $('#main');
+
     const player = $('#player');
     const playerCover = $('#player-cover');
     const playerTitle = $('#player-title');
     const playerArtist = $('#player-artist');
+    const playerTime = $('#player-time');
     const progressBar = $('#progress-bar');
     const progressContainer = $('#progress-container');
     const btnPlayPause = $('#btn-play-pause');
     const btnSend = $('#btn-send');
-    const mainEl = $('#main');
+    const btnShare = $('#btn-share');
+    const toastEl = $('#toast');
+
+    const FALLBACK_ART =
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect fill='%23262421' width='48' height='48'/%3E%3Cpath d='M20 30V15l12-2v13' stroke='%238a847a' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='17.5' cy='30' r='2.5' stroke='%238a847a' stroke-width='1.5' fill='none'/%3E%3Ccircle cx='29.5' cy='28' r='2.5' stroke='%238a847a' stroke-width='1.5' fill='none'/%3E%3C/svg%3E";
 
     // ---- State ----
     let currentAudio = null;
-    let currentTrackData = null;
+    let currentTrack = null;
     let currentPlayingId = null;
-    let searchTimeout = null;
-    let lastQuery = '';
+    let isAudioPlaying = false;
+    let searchTimer = null;
+    let requestCounter = 0;
+    let lastRequest = { mode: 'chart', query: '', label: 'Популярное сейчас' };
 
-    // ---- Search ----
-    searchInput.addEventListener('input', (e) => {
-        const query = e.target.value.trim();
-        clearBtn.classList.toggle('hidden', !query);
-
-        clearTimeout(searchTimeout);
-
-        if (!query) {
-            showState('welcome');
-            lastQuery = '';
-            return;
-        }
-
-        searchTimeout = setTimeout(() => {
-            if (query !== lastQuery) {
-                lastQuery = query;
-                performSearch(query);
-            }
-        }, 400);
-    });
-
-    clearBtn.addEventListener('click', () => {
-        searchInput.value = '';
-        clearBtn.classList.add('hidden');
-        searchInput.focus();
-        showState('welcome');
-        lastQuery = '';
-        haptic('impact', 'light');
-    });
-
-    // Quick tags
-    document.querySelectorAll('.quick-tag').forEach(tag => {
-        tag.addEventListener('click', () => {
-            const query = tag.dataset.query;
-            searchInput.value = query;
-            clearBtn.classList.remove('hidden');
-            lastQuery = query;
-            performSearch(query);
-            haptic('impact', 'medium');
-        });
-    });
-
-    // Retry
-    retryBtn?.addEventListener('click', () => {
-        if (lastQuery) performSearch(lastQuery);
-    });
-
-    // ---- Deezer API via JSONP ----
-    function searchDeezer(query) {
+    // ---- JSONP Helper (Deezer API) ----
+    function fetchDeezerJSONP(endpointPath) {
         return new Promise((resolve, reject) => {
-            const cbName = '_dz_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
+            const cbName = '_dz_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            const script = document.createElement('script');
 
-            const timeout = setTimeout(() => {
+            const timer = setTimeout(() => {
                 cleanup();
                 reject(new Error('timeout'));
             }, 12000);
 
             function cleanup() {
-                clearTimeout(timeout);
+                clearTimeout(timer);
                 delete window[cbName];
                 if (script.parentNode) script.parentNode.removeChild(script);
             }
@@ -129,8 +94,8 @@
                 resolve(data);
             };
 
-            const script = document.createElement('script');
-            script.src = `https://api.deezer.com/search?q=${encodeURIComponent(query)}&output=jsonp&callback=${cbName}&limit=30`;
+            const sep = endpointPath.includes('?') ? '&' : '?';
+            script.src = `https://api.deezer.com${endpointPath}${sep}output=jsonp&callback=${cbName}`;
             script.onerror = () => {
                 cleanup();
                 reject(new Error('network'));
@@ -139,85 +104,206 @@
         });
     }
 
-    async function performSearch(query) {
+    async function loadCatalog(opts) {
+        const reqId = ++requestCounter;
+        lastRequest = opts;
         showState('loading');
 
         try {
-            const data = await searchDeezer(query);
-            const tracks = data?.data || [];
+            const endpoint = opts.mode === 'chart'
+                ? '/chart/0/tracks?limit=25'
+                : `/search?q=${encodeURIComponent(opts.query)}&limit=30`;
 
+            const payload = await fetchDeezerJSONP(endpoint);
+            if (reqId !== requestCounter) return;
+
+            const tracks = payload?.data || [];
             if (tracks.length === 0) {
                 showState('empty');
                 return;
             }
 
+            sectionTitle.textContent = opts.label;
             renderResults(tracks);
             showState('results');
         } catch (err) {
-            console.error('Search error:', err);
+            if (reqId !== requestCounter) return;
+            console.error('Deezer request error:', err);
             showState('error');
         }
     }
 
-    // ---- Render ----
-    function renderResults(tracks) {
-        resultsCount.textContent = `${tracks.length} ${pluralize(tracks.length, 'трек', 'трека', 'треков')}`;
+    // ---- Search & Filters ----
+    function setActiveChip(targetChip) {
+        filterStrip.querySelectorAll('.filter-chip').forEach((chip) => {
+            chip.classList.toggle('is-active', chip === targetChip);
+        });
+    }
 
-        resultsList.innerHTML = tracks.map((track, i) => {
-            const duration = formatDuration(track.duration);
-            const isPlaying = currentPlayingId === track.id;
-            const coverUrl = track.album?.cover_medium || track.album?.cover || '';
+    function openChart() {
+        const chartChip = filterStrip.querySelector('[data-mode="chart"]');
+        setActiveChip(chartChip);
+        loadCatalog({ mode: 'chart', query: '', label: 'Популярное сейчас' });
+    }
+
+    searchInput.addEventListener('input', (e) => {
+        const query = e.target.value.trim();
+        clearBtn.classList.toggle('hidden', !query);
+        clearTimeout(searchTimer);
+
+        if (!query) {
+            openChart();
+            return;
+        }
+
+        setActiveChip(null);
+        searchTimer = setTimeout(() => {
+            loadCatalog({ mode: 'search', query, label: `Поиск: ${query}` });
+        }, 380);
+    });
+
+    searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            clearTimeout(searchTimer);
+            const query = searchInput.value.trim();
+            if (query) {
+                setActiveChip(null);
+                loadCatalog({ mode: 'search', query, label: `Поиск: ${query}` });
+            }
+            searchInput.blur();
+        }
+    });
+
+    clearBtn.addEventListener('click', () => {
+        searchInput.value = '';
+        clearBtn.classList.add('hidden');
+        openChart();
+        searchInput.focus();
+        haptic('impact', 'light');
+    });
+
+    filterStrip.addEventListener('click', (e) => {
+        const chip = e.target.closest('.filter-chip');
+        if (!chip) return;
+
+        haptic('impact', 'light');
+        setActiveChip(chip);
+
+        if (chip.dataset.mode === 'chart') {
+            searchInput.value = '';
+            clearBtn.classList.add('hidden');
+            loadCatalog({ mode: 'chart', query: '', label: 'Популярное сейчас' });
+            return;
+        }
+
+        const q = chip.dataset.query || '';
+        searchInput.value = q;
+        clearBtn.classList.remove('hidden');
+        loadCatalog({ mode: 'search', query: q, label: chip.textContent.trim() });
+    });
+
+    retryBtn.addEventListener('click', () => loadCatalog(lastRequest));
+    emptyResetBtn.addEventListener('click', () => {
+        searchInput.value = '';
+        clearBtn.classList.add('hidden');
+        openChart();
+    });
+
+    // Global keyboard shortcuts (desktop)
+    document.addEventListener('keydown', (e) => {
+        const activeTag = document.activeElement?.tagName;
+        if (e.key === '/' && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+            e.preventDefault();
+            searchInput.focus();
+        } else if (e.code === 'Space' && activeTag !== 'INPUT' && activeTag !== 'BUTTON' && currentAudio) {
+            e.preventDefault();
+            togglePlayPause();
+        }
+    });
+
+    // ---- Render Results ----
+    function renderResults(tracks) {
+        resultsCount.textContent = `${tracks.length} ${pluralizeWord(tracks.length, 'трек', 'трека', 'треков')}`;
+
+        resultsList.innerHTML = tracks.map((track, idx) => {
+            const id = String(track.id);
+            const isActive = currentPlayingId === id;
+            const isPlaying = isActive && isAudioPlaying;
+            const cover = track.album?.cover_medium || track.album?.cover || '';
+            const coverBig = track.album?.cover_xl || track.album?.cover_big || cover;
+            const artist = track.artist?.name || 'Неизвестный артист';
+            const album = track.album?.title || '';
+            const subtitle = album && album !== track.title ? `${artist} · ${album}` : artist;
+            const delayMs = idx < 6 ? idx * 35 : 0;
 
             return `
-                <div class="track-item ${isPlaying ? 'playing' : ''}" 
-                     data-id="${track.id}" 
-                     data-preview="${track.preview || ''}"
-                     data-title="${escapeAttr(track.title)}"
-                     data-artist="${escapeAttr(track.artist?.name || '')}"
-                     data-cover="${escapeAttr(coverUrl)}"
-                     data-cover-big="${escapeAttr(track.album?.cover_xl || track.album?.cover_big || coverUrl)}"
-                     data-link="${escapeAttr(track.link || '')}"
-                     data-album="${escapeAttr(track.album?.title || '')}"
-                     style="animation-delay: ${Math.min(i * 0.04, 0.5)}s">
-                    <div class="track-cover-wrapper">
-                        <img class="track-cover" src="${coverUrl}" alt="" loading="lazy" onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 56 56%22><rect fill=%22%2316161f%22 width=%2256%22 height=%2256%22/><text x=%2228%22 y=%2232%22 text-anchor=%22middle%22 font-size=%2220%22>🎵</text></svg>'">
-                        <div class="track-cover-play">
-                            ${isPlaying ? eqHTML() : playSVG()}
+                <div
+                    class="track-row ${isActive ? 'is-active' : ''} ${isPlaying ? 'is-playing' : ''}"
+                    role="listitem"
+                    tabindex="0"
+                    data-id="${escapeAttr(id)}"
+                    data-preview="${escapeAttr(track.preview || '')}"
+                    data-title="${escapeAttr(track.title)}"
+                    data-artist="${escapeAttr(artist)}"
+                    data-album="${escapeAttr(album)}"
+                    data-cover="${escapeAttr(cover)}"
+                    data-cover-big="${escapeAttr(coverBig)}"
+                    data-link="${escapeAttr(track.link || '')}"
+                    style="animation-delay: ${delayMs}ms"
+                >
+                    <div class="track-art-box">
+                        <img
+                            class="track-art"
+                            src="${escapeAttr(cover || FALLBACK_ART)}"
+                            alt=""
+                            loading="lazy"
+                            onerror="this.onerror=null;this.src='${FALLBACK_ART}'"
+                        >
+                        <div class="track-art-overlay" aria-hidden="true">
+                            ${isActive ? meterMarkup() : playIconMarkup()}
                         </div>
                     </div>
-                    <div class="track-info">
+                    <div class="track-meta">
                         <div class="track-title">${escapeHTML(track.title)}</div>
-                        <div class="track-artist">${escapeHTML(track.artist?.name || 'Unknown')}</div>
-                        <div class="track-duration">${duration}</div>
+                        <div class="track-subtitle">${escapeHTML(subtitle)}</div>
                     </div>
-                    <button class="track-action" data-action="send" aria-label="Отправить">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-                            <path d="M22 2L11 13" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-                            <path d="M22 2L15 22l-4-9-9-4L22 2z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-                        </svg>
+                    <div class="track-duration">${formatDuration(track.duration)}</div>
+                    <button
+                        class="track-send-btn"
+                        type="button"
+                        data-action="send"
+                        aria-label="Отправить ${escapeAttr(track.title)} в чат"
+                    >
+                        ${sendIconMarkup()}
                     </button>
-                </div>`;
+                </div>
+            `;
         }).join('');
-
-        // Event delegation
-        resultsList.onclick = (e) => {
-            const sendBtn = e.target.closest('[data-action="send"]');
-            const trackEl = e.target.closest('.track-item');
-            if (!trackEl) return;
-
-            const trackData = extractTrackData(trackEl);
-
-            if (sendBtn) {
-                e.stopPropagation();
-                sendTrackToChat(trackData);
-                return;
-            }
-
-            if (trackData.preview) {
-                playTrack(trackData);
-            }
-        };
     }
+
+    resultsList.addEventListener('click', (e) => {
+        const sendBtn = e.target.closest('[data-action="send"]');
+        const row = e.target.closest('.track-row');
+        if (!row) return;
+
+        const track = extractTrackData(row);
+        if (sendBtn) {
+            e.stopPropagation();
+            sendTrackToChat(track);
+            return;
+        }
+        playTrack(track);
+    });
+
+    resultsList.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            const row = e.target.closest('.track-row');
+            if (row && !e.target.closest('button')) {
+                playTrack(extractTrackData(row));
+            }
+        }
+    });
 
     function extractTrackData(el) {
         return {
@@ -225,170 +311,151 @@
             preview: el.dataset.preview,
             title: el.dataset.title,
             artist: el.dataset.artist,
+            album: el.dataset.album,
             cover: el.dataset.cover,
             coverBig: el.dataset.coverBig,
             link: el.dataset.link,
-            album: el.dataset.album,
         };
     }
 
     // ---- Audio Player ----
     function playTrack(track) {
-        // If same track — toggle
         if (currentPlayingId === track.id && currentAudio) {
-            if (currentAudio.paused) {
-                currentAudio.play();
-                setPlayingState(true);
-            } else {
-                currentAudio.pause();
-                setPlayingState(false);
-            }
+            togglePlayPause();
             return;
-        }
-
-        // Stop previous
-        if (currentAudio) {
-            currentAudio.pause();
-            currentAudio.removeEventListener('timeupdate', onTimeUpdate);
-            currentAudio.removeEventListener('ended', onTrackEnd);
-            currentAudio = null;
         }
 
         if (!track.preview) {
-            showToast('Превью недоступно');
+            showToast('Превью недоступно для этого трека');
             return;
         }
 
-        currentTrackData = track;
-        currentPlayingId = track.id;
-        currentAudio = new Audio(track.preview);
-        currentAudio.volume = 1;
+        if (currentAudio) {
+            currentAudio.pause();
+            currentAudio.removeEventListener('timeupdate', onTimeUpdate);
+            currentAudio.removeEventListener('ended', onTrackEnded);
+            currentAudio = null;
+        }
 
+        currentTrack = track;
+        currentPlayingId = track.id;
+        isAudioPlaying = false;
+
+        currentAudio = new Audio(track.preview);
         currentAudio.addEventListener('timeupdate', onTimeUpdate);
-        currentAudio.addEventListener('ended', onTrackEnd);
+        currentAudio.addEventListener('ended', onTrackEnded);
         currentAudio.addEventListener('error', () => {
-            showToast('Ошибка воспроизведения');
-            hidePlayer();
+            isAudioPlaying = false;
+            updatePlayButtonUI(false);
+            syncRowStates();
+            showToast('Не удалось загрузить аудиопревью');
         });
+
+        showPlayer(track);
+        progressBar.style.width = '0%';
+        playerTime.textContent = '0:00 / 0:30';
 
         currentAudio.play().then(() => {
-            showPlayer(track);
-            setPlayingState(true);
-            updateTrackHighlight(track.id);
+            isAudioPlaying = true;
+            updatePlayButtonUI(true);
+            syncRowStates();
             haptic('impact', 'light');
         }).catch(() => {
-            showToast('Не удалось воспроизвести');
+            isAudioPlaying = false;
+            updatePlayButtonUI(false);
+            syncRowStates();
+            showToast('Нажмите кнопку воспроизведения');
         });
+    }
+
+    function togglePlayPause() {
+        if (!currentAudio) return;
+        if (currentAudio.paused) {
+            currentAudio.play().then(() => {
+                isAudioPlaying = true;
+                updatePlayButtonUI(true);
+                syncRowStates();
+            }).catch(() => showToast('Не удалось воспроизвести'));
+        } else {
+            currentAudio.pause();
+            isAudioPlaying = false;
+            updatePlayButtonUI(false);
+            syncRowStates();
+        }
+        haptic('impact', 'light');
     }
 
     function onTimeUpdate() {
         if (!currentAudio || !currentAudio.duration) return;
-        const progress = (currentAudio.currentTime / currentAudio.duration) * 100;
-        progressBar.style.width = progress + '%';
+        const cur = currentAudio.currentTime;
+        const dur = currentAudio.duration;
+        const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
+        progressBar.style.width = `${pct}%`;
+        playerTime.textContent = `${formatDuration(Math.floor(cur))} / ${formatDuration(Math.round(dur))}`;
+        progressContainer.setAttribute('aria-valuenow', String(Math.floor(cur)));
     }
 
-    function onTrackEnd() {
-        setPlayingState(false);
+    function onTrackEnded() {
+        isAudioPlaying = false;
         progressBar.style.width = '0%';
-        currentPlayingId = null;
-        updateTrackHighlight(null);
+        playerTime.textContent = '0:00 / 0:30';
+        updatePlayButtonUI(false);
+        syncRowStates();
     }
 
-    function setPlayingState(playing) {
-        const iconPlay = btnPlayPause.querySelector('.icon-play');
-        const iconPause = btnPlayPause.querySelector('.icon-pause');
-        iconPlay.classList.toggle('hidden', playing);
-        iconPause.classList.toggle('hidden', !playing);
+    function updatePlayButtonUI(playing) {
+        btnPlayPause.querySelector('.icon-play').classList.toggle('hidden', playing);
+        btnPlayPause.querySelector('.icon-pause').classList.toggle('hidden', !playing);
     }
 
     function showPlayer(track) {
-        playerCover.src = track.cover;
+        playerCover.src = track.cover || FALLBACK_ART;
+        playerCover.onerror = () => { playerCover.src = FALLBACK_ART; };
         playerTitle.textContent = track.title;
         playerArtist.textContent = track.artist;
+
         player.classList.remove('hidden');
         mainEl.classList.add('player-visible');
-
-        requestAnimationFrame(() => {
-            player.classList.add('visible');
-        });
+        requestAnimationFrame(() => player.classList.add('visible'));
     }
 
-    function hidePlayer() {
-        player.classList.remove('visible');
-        mainEl.classList.remove('player-visible');
-        setTimeout(() => {
-            if (!player.classList.contains('visible')) {
-                player.classList.add('hidden');
-            }
-        }, 500);
+    function syncRowStates() {
+        resultsList.querySelectorAll('.track-row').forEach((row) => {
+            const isActive = row.dataset.id === currentPlayingId;
+            const isPlaying = isActive && isAudioPlaying;
+            row.classList.toggle('is-active', isActive);
+            row.classList.toggle('is-playing', isPlaying);
 
-        if (currentAudio) {
-            currentAudio.pause();
-            currentAudio = null;
-        }
-        currentPlayingId = null;
-        currentTrackData = null;
-        progressBar.style.width = '0%';
-        updateTrackHighlight(null);
-    }
-
-    function updateTrackHighlight(activeId) {
-        document.querySelectorAll('.track-item').forEach(el => {
-            const isActive = el.dataset.id === String(activeId);
-            el.classList.toggle('playing', isActive);
-            const overlay = el.querySelector('.track-cover-play');
+            const overlay = row.querySelector('.track-art-overlay');
             if (overlay) {
-                overlay.innerHTML = isActive ? eqHTML() : playSVG();
+                overlay.innerHTML = isActive ? meterMarkup() : playIconMarkup();
             }
         });
     }
 
-    // Player controls
-    btnPlayPause.addEventListener('click', () => {
-        if (!currentAudio) return;
-        if (currentAudio.paused) {
-            currentAudio.play();
-            setPlayingState(true);
-        } else {
-            currentAudio.pause();
-            setPlayingState(false);
-        }
-        haptic('impact', 'light');
-    });
-
+    btnPlayPause.addEventListener('click', togglePlayPause);
     btnSend.addEventListener('click', () => {
-        if (currentTrackData) {
-            sendTrackToChat(currentTrackData);
-        }
+        if (currentTrack) sendTrackToChat(currentTrack);
+    });
+    btnShare.addEventListener('click', () => {
+        if (currentTrack) shareTrackToAnyChat(currentTrack);
     });
 
-    // Progress seek
     progressContainer.addEventListener('click', (e) => {
         if (!currentAudio || !currentAudio.duration) return;
         const rect = progressContainer.getBoundingClientRect();
-        const ratio = (e.clientX - rect.left) / rect.width;
+        const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
         currentAudio.currentTime = ratio * currentAudio.duration;
     });
 
-    // ---- Send to Chat ----
-    const urlParams = new URLSearchParams(window.location.search);
-    const botUsername = urlParams.get('bot') || 'dimaiblan_bot';
-
+    // ---- Send & Share ----
     function sendTrackToChat(track) {
         if (!tg) {
-            if (track.link) {
-                navigator.clipboard?.writeText(track.link).then(() => {
-                    showToast('Ссылка скопирована');
-                }).catch(() => {
-                    showToast('Откройте в Telegram');
-                });
-            } else {
-                showToast('Откройте в Telegram');
-            }
+            copyLinkFallback(track, 'Откройте в Telegram (ссылка скопирована)');
             return;
         }
 
-        const data = JSON.stringify({
+        const payload = JSON.stringify({
             type: 'track',
             id: track.id,
             title: track.title,
@@ -400,96 +467,101 @@
         });
 
         try {
-            // tg.sendData only works when launched from a ReplyKeyboardMarkup button (where initData is empty).
+            // tg.sendData only fires when opened via ReplyKeyboardMarkup (initData is empty).
             if (!tg.initData && tg.platform && tg.platform !== 'unknown') {
-                tg.sendData(data);
+                tg.sendData(payload);
                 haptic('notification', 'success');
                 return;
             }
 
-            // When launched from MenuButton or InlineButton, trigger deep link in the bot chat.
             if (track.id && botUsername) {
                 haptic('notification', 'success');
-                tg.openTelegramLink(`https://t.me/${encodeURIComponent(botUsername)}?start=track_${encodeURIComponent(track.id)}`);
+                tg.openTelegramLink(
+                    `https://t.me/${encodeURIComponent(botUsername)}?start=track_${encodeURIComponent(track.id)}`
+                );
                 return;
             }
         } catch (err) {
-            console.error('Send error:', err);
+            console.error('sendTrackToChat error:', err);
         }
 
-        // Fallback: copy link
-        if (track.link) {
-            navigator.clipboard?.writeText(track.link).then(() => {
-                showToast('Ссылка скопирована');
-            }).catch(() => {
-                showToast('Не удалось отправить');
-            });
+        copyLinkFallback(track, 'Ссылка на трек скопирована');
+    }
+
+    function shareTrackToAnyChat(track) {
+        const shareQuery = `${track.artist} ${track.title}`.trim();
+
+        if (tg && supportsInline && typeof tg.switchInlineQuery === 'function') {
+            try {
+                tg.switchInlineQuery(shareQuery, ['users', 'groups', 'channels']);
+                haptic('impact', 'light');
+                return;
+            } catch (_) { /* fall back to t.me/share */ }
+        }
+
+        const targetUrl = track.link || `https://t.me/${encodeURIComponent(botUsername)}?start=track_${encodeURIComponent(track.id)}`;
+        const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(targetUrl)}&text=${encodeURIComponent(`${track.artist} — ${track.title}`)}`;
+
+        if (tg && typeof tg.openTelegramLink === 'function') {
+            tg.openTelegramLink(shareUrl);
+            haptic('impact', 'light');
+            return;
+        }
+
+        copyLinkFallback(track, 'Ссылка скопирована');
+    }
+
+    function copyLinkFallback(track, successMsg) {
+        if (track.link && navigator.clipboard) {
+            navigator.clipboard.writeText(track.link)
+                .then(() => showToast(successMsg))
+                .catch(() => showToast('Не удалось скопировать ссылку'));
+        } else {
+            showToast('Откройте в Telegram');
         }
     }
 
-    // ---- State Management ----
-    function showState(state) {
-        [stateWelcome, stateLoading, stateResults, stateEmpty, stateError].forEach(el => {
-            el.classList.add('hidden');
-        });
-
+    // ---- State & Helpers ----
+    function showState(name) {
         const map = {
-            welcome: stateWelcome,
             loading: stateLoading,
             results: stateResults,
             empty: stateEmpty,
             error: stateError,
         };
-
-        const target = map[state];
-        if (target) {
-            target.classList.remove('hidden');
-        }
+        Object.entries(map).forEach(([key, el]) => {
+            el.classList.toggle('hidden', key !== name);
+        });
     }
 
-    // ---- Haptics ----
     function haptic(type, style) {
-        if (!tg?.HapticFeedback) return;
         try {
-            if (type === 'impact') {
-                tg.HapticFeedback.impactOccurred(style || 'light');
-            } else if (type === 'notification') {
-                tg.HapticFeedback.notificationOccurred(style || 'success');
-            }
-        } catch (e) { /* ignore */ }
+            if (type === 'impact') tg?.HapticFeedback?.impactOccurred?.(style || 'light');
+            else if (type === 'notification') tg?.HapticFeedback?.notificationOccurred?.(style || 'success');
+        } catch (_) { /* ignore */ }
     }
 
-    // ---- Toast ----
-    function showToast(message) {
-        let toast = document.querySelector('.toast');
-        if (!toast) {
-            toast = document.createElement('div');
-            toast.className = 'toast';
-            document.body.appendChild(toast);
-        }
-
-        toast.textContent = message;
-        toast.classList.remove('show');
-        void toast.offsetWidth; // Force reflow
-        toast.classList.add('show');
-
-        setTimeout(() => toast.classList.remove('show'), 2500);
+    let toastTimer = null;
+    function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2400);
     }
 
-    // ---- Helpers ----
     function formatDuration(seconds) {
-        if (!seconds) return '';
+        if (!seconds || Number.isNaN(seconds)) return '0:00';
         const m = Math.floor(seconds / 60);
-        const s = seconds % 60;
-        return `${m}:${s.toString().padStart(2, '0')}`;
+        const s = Math.floor(seconds % 60);
+        return `${m}:${String(s).padStart(2, '0')}`;
     }
 
-    function pluralize(n, one, few, many) {
+    function pluralizeWord(n, one, few, many) {
         const mod10 = n % 10;
         const mod100 = n % 100;
-        if (mod10 === 1 && mod100 !== 11) return `${n} ${one}`;
-        if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return `${n} ${few}`;
-        return `${n} ${many}`;
+        if (mod10 === 1 && mod100 !== 11) return one;
+        if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return few;
+        return many;
     }
 
     function escapeHTML(str) {
@@ -499,28 +571,26 @@
     }
 
     function escapeAttr(str) {
-        return (str || '').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        return String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
     }
 
-    function playSVG() {
-        return `<svg width="20" height="20" viewBox="0 0 24 24" fill="white"><path d="M8 5.14v14.72a1 1 0 001.5.86l11-7.36a1 1 0 000-1.72l-11-7.36A1 1 0 008 5.14z"/></svg>`;
+    function playIconMarkup() {
+        return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5.5v13l11-6.5-11-6.5Z"/></svg>`;
     }
 
-    function eqHTML() {
-        return `<div class="equalizer"><div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div></div>`;
+    function sendIconMarkup() {
+        return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7Z"/></svg>`;
     }
 
-    // ---- Keyboard handling ----
-    searchInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            searchInput.blur();
-        }
-    });
+    function meterMarkup() {
+        return `<div class="signal-meter"><span class="signal-bar"></span><span class="signal-bar"></span><span class="signal-bar"></span></div>`;
+    }
 
-    // ---- Focus search on load ----
-    setTimeout(() => {
-        searchInput.focus();
-    }, 300);
-
+    // ---- Initial Load: Live Top Chart ----
+    openChart();
 })();

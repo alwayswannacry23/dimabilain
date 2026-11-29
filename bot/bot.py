@@ -1,6 +1,6 @@
 """
-🎵 Music Search Telegram Bot
-Telegram Mini App + Chat Search + Inline Search powered by Deezer API
+Дима Билайн — Music Search Telegram Bot
+Telegram Mini App + Private & Group Chat Search + Inline Search powered by Deezer API
 """
 
 import asyncio
@@ -10,16 +10,20 @@ import os
 import re
 import sys
 from typing import Optional
-from urllib.parse import urlencode, urlparse, parse_qsl, urlunparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import aiohttp
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import ChatMemberUpdatedFilter, Command, CommandStart, IS_MEMBER, IS_NOT_MEMBER
 from aiogram.types import (
+    BotCommand,
+    BotCommandScopeAllGroupChats,
+    BotCommandScopeAllPrivateChats,
     BufferedInputFile,
+    ChatMemberUpdated,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InlineQueryResultAudio,
@@ -34,7 +38,11 @@ load_dotenv()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
-PROXY_ENV = os.getenv("PROXY_URL", "").strip() or os.getenv("HTTPS_PROXY", "").strip() or os.getenv("HTTP_PROXY", "").strip()
+PROXY_ENV = (
+    os.getenv("PROXY_URL", "").strip()
+    or os.getenv("HTTPS_PROXY", "").strip()
+    or os.getenv("HTTP_PROXY", "").strip()
+)
 
 if not BOT_TOKEN:
     raise ValueError("BOT_TOKEN is required! Set it in .env file")
@@ -55,7 +63,6 @@ def _normalize_proxy_url(raw: str) -> Optional[str]:
     if not raw:
         return None
     if "=" in raw:
-        # Windows ProxyServer format can be "http=127.0.0.1:1080;https=127.0.0.1:1080"
         parts = {}
         for item in raw.split(";"):
             if "=" in item:
@@ -110,7 +117,6 @@ async def resolve_telegram_proxy() -> Optional[str]:
 
     sys_proxy = get_windows_system_proxy()
 
-    # Fast check: if direct connection works, prefer direct
     if await _can_reach_telegram(proxy=None, timeout_sec=2.5):
         logger.info("Direct connection to Telegram API is working")
         return None
@@ -128,7 +134,7 @@ async def resolve_telegram_proxy() -> Optional[str]:
 
 
 # ============================================
-# Helpers
+# Helpers & Keyboards
 # ============================================
 def escape_html(text: str) -> str:
     return (text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -137,11 +143,12 @@ def escape_html(text: str) -> str:
 def build_webapp_url() -> str:
     if not WEBAPP_URL:
         return ""
-    if not BOT_USERNAME:
-        return WEBAPP_URL
     parsed = urlparse(WEBAPP_URL)
     query = dict(parse_qsl(parsed.query))
-    query["bot"] = BOT_USERNAME
+    if BOT_USERNAME:
+        query["bot"] = BOT_USERNAME
+    if BOT_SUPPORTS_INLINE:
+        query["inline"] = "1"
     return urlunparse(parsed._replace(query=urlencode(query)))
 
 
@@ -157,7 +164,7 @@ def format_duration(seconds: int) -> str:
     return f"{m}:{s:02d}"
 
 
-def build_reply_keyboard() -> Optional[ReplyKeyboardMarkup]:
+def build_private_reply_keyboard() -> Optional[ReplyKeyboardMarkup]:
     url = build_webapp_url()
     if not url:
         return None
@@ -167,13 +174,40 @@ def build_reply_keyboard() -> Optional[ReplyKeyboardMarkup]:
     )
 
 
-def build_start_inline_keyboard() -> Optional[InlineKeyboardMarkup]:
+def build_private_inline_keyboard() -> Optional[InlineKeyboardMarkup]:
     rows = []
     url = build_webapp_url()
     if url:
-        rows.append([InlineKeyboardButton(text="🎵 Открыть поиск (Mini App)", web_app=WebAppInfo(url=url))])
+        rows.append([InlineKeyboardButton(text="🎵 Открыть Дима Билайн (Mini App)", web_app=WebAppInfo(url=url))])
     if BOT_SUPPORTS_INLINE:
-        rows.append([InlineKeyboardButton(text="🔍 Поиск в чате", switch_inline_query_current_chat="")])
+        rows.append([InlineKeyboardButton(text="🔍 Быстрый поиск в чате", switch_inline_query_current_chat="")])
+    if BOT_USERNAME:
+        rows.append([
+            InlineKeyboardButton(
+                text="➕ Добавить бота в группу",
+                url=f"https://t.me/{BOT_USERNAME}?startgroup=music",
+            )
+        ])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def build_group_inline_keyboard() -> Optional[InlineKeyboardMarkup]:
+    # Telegram forbids web_app buttons inside group/supergroup chats.
+    rows = []
+    if BOT_USERNAME:
+        rows.append([
+            InlineKeyboardButton(
+                text="🎧 Открыть поиск в ЛС",
+                url=f"https://t.me/{BOT_USERNAME}",
+            )
+        ])
+    if BOT_SUPPORTS_INLINE:
+        rows.append([
+            InlineKeyboardButton(
+                text="🔍 Искать через inline",
+                switch_inline_query_current_chat="",
+            )
+        ])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
@@ -226,6 +260,11 @@ async def _http_get_bytes(url: str, timeout_sec: float = 12.0) -> Optional[bytes
 
 async def search_deezer(query: str, limit: int = 10) -> list:
     data = await _http_get_json("https://api.deezer.com/search", params={"q": query, "limit": limit})
+    return data.get("data", []) if data else []
+
+
+async def get_deezer_chart(limit: int = 8) -> list:
+    data = await _http_get_json("https://api.deezer.com/chart/0/tracks", params={"limit": limit})
     return data.get("data", []) if data else []
 
 
@@ -303,14 +342,13 @@ async def send_track_from_dict(message: types.Message, track: dict) -> None:
     )
 
 
-async def perform_chat_search(message: types.Message, query: str) -> None:
-    tracks = await search_deezer(query, limit=8)
+async def send_track_list(message: types.Message, header: str, tracks: list) -> None:
     if not tracks:
-        await message.answer("😔 Ничего не найдено. Попробуй другой запрос.")
+        await message.answer("Ничего не нашлось. Попробуй другой запрос.")
         return
 
     buttons = []
-    lines = [f"🔍 Результаты по запросу <b>{escape_html(query)}</b>:\n"]
+    lines = [header, ""]
     for idx, track in enumerate(tracks, start=1):
         artist = track.get("artist", {}).get("name", "Unknown")
         title = track.get("title", "Unknown")
@@ -318,21 +356,43 @@ async def perform_chat_search(message: types.Message, query: str) -> None:
         lines.append(f"{idx}. <b>{escape_html(artist)}</b> — {escape_html(title)} <i>({dur})</i>")
         buttons.append([
             InlineKeyboardButton(
-                text=f"🎵 {idx}. {artist} — {title}"[:60],
+                text=f"▶ {idx}. {artist} — {title}"[:60],
                 callback_data=f"track:{track['id']}",
             )
         ])
 
-    lines.append("\n👇 Нажми на трек, чтобы получить превью:")
+    lines.append("\nНажми на трек, чтобы получить аудиопревью:")
     await message.answer(
         "\n".join(lines),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
     )
 
 
+async def perform_chat_search(message: types.Message, query: str) -> None:
+    tracks = await search_deezer(query, limit=8)
+    await send_track_list(message, f"🔍 Результаты: <b>{escape_html(query)}</b>", tracks)
+
+
+def _group_help_text() -> str:
+    mention = f"@{BOT_USERNAME}" if BOT_USERNAME else "бота"
+    return (
+        "🎧 <b>Дима Билайн — поиск музыки в чате</b>\n\n"
+        "Доступные команды в группе:\n"
+        "• <code>/search название</code> или <code>/m название</code> — найти треки\n"
+        "• <code>/chart</code> — топ чарта Deezer\n"
+        f"• <code>{mention} название</code> — быстрый поиск по упоминанию"
+    )
+
+
 # ============================================
 # Handlers
 # ============================================
+@dp.my_chat_member(ChatMemberUpdatedFilter(IS_NOT_MEMBER >> IS_MEMBER))
+async def on_added_to_group(event: ChatMemberUpdated):
+    if event.chat.type in {"group", "supergroup"}:
+        await event.answer(_group_help_text(), reply_markup=build_group_inline_keyboard())
+
+
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
     parts = (message.text or "").split(maxsplit=1)
@@ -345,29 +405,50 @@ async def cmd_start(message: types.Message):
             await send_track_from_dict(message, track)
             return
 
-    inline_kb = build_start_inline_keyboard()
-    reply_kb = build_reply_keyboard()
+    if message.chat.type == "private":
+        reply_kb = build_private_reply_keyboard()
+        inline_kb = build_private_inline_keyboard()
 
-    await message.answer(
-        "🎧 <b>Music Search</b>\n\n"
-        "Ищи музыку прямо в Telegram!\n\n"
-        "🎵 <b>Mini App</b> — красивый поиск с прослушиванием\n"
-        "💬 <b>Поиск в чате</b> — просто напиши название трека или артиста",
-        reply_markup=reply_kb,
-    )
-    if inline_kb:
         await message.answer(
-            "👇 Или открой поиск кнопкой ниже:",
-            reply_markup=inline_kb,
+            "🎧 <b>Дима Билайн — поиск музыки</b>\n\n"
+            "• Открой <b>Mini App</b> кнопкой ниже, чтобы искать и слушать превью прямо в приложении\n"
+            "• Или просто напиши название трека или артиста в чат\n"
+            "• Можно добавить бота в любую группу и искать треки вместе",
+            reply_markup=reply_kb,
         )
+        if inline_kb:
+            await message.answer("Быстрые действия:", reply_markup=inline_kb)
+    else:
+        await message.answer(_group_help_text(), reply_markup=build_group_inline_keyboard())
 
 
-@dp.message(Command("search"))
+@dp.message(Command("help"))
+async def cmd_help(message: types.Message):
+    if message.chat.type == "private":
+        await message.answer(
+            "🎧 <b>Дима Билайн — команды</b>\n\n"
+            "• Напиши любое название трека или артиста\n"
+            "• <code>/search название</code> или <code>/m название</code> — поиск в чате\n"
+            "• <code>/chart</code> — популярные треки сейчас\n"
+            "• Кнопка «🎵 Найти музыку (Mini App)» открывает плеер и поиск",
+            reply_markup=build_private_inline_keyboard(),
+        )
+    else:
+        await message.answer(_group_help_text(), reply_markup=build_group_inline_keyboard())
+
+
+@dp.message(Command("chart"))
+async def cmd_chart(message: types.Message):
+    tracks = await get_deezer_chart(limit=8)
+    await send_track_list(message, "🎧 <b>Чарт Deezer сейчас</b>", tracks)
+
+
+@dp.message(Command("search", "m", "music"))
 async def cmd_search(message: types.Message):
-    query = (message.text or "").split(maxsplit=1)
-    search_text = query[1].strip() if len(query) > 1 else ""
+    parts = re.split(r"\s+", (message.text or "").strip(), maxsplit=1)
+    search_text = parts[1].strip() if len(parts) > 1 else ""
     if not search_text:
-        await message.answer("🔍 Введи запрос: <code>/search название трека</code> или просто напиши текст в чат.")
+        await message.answer("Напиши запрос после команды, например: <code>/search Дима Билан</code>")
         return
     await perform_chat_search(message, search_text)
 
@@ -379,7 +460,7 @@ async def cb_send_track(callback: types.CallbackQuery):
     track = await get_deezer_track(track_id)
     if not track:
         if callback.message:
-            await callback.message.answer("⚠️ Не удалось загрузить трек.")
+            await callback.message.answer("Не удалось загрузить трек.")
         return
     if callback.message:
         await send_track_from_dict(callback.message, track)
@@ -390,11 +471,10 @@ async def handle_webapp_data(message: types.Message):
     try:
         data = json.loads(message.web_app_data.data)
     except json.JSONDecodeError:
-        await message.answer("⚠️ Ошибка данных")
+        await message.answer("Ошибка данных от Mini App.")
         return
 
     track_id = data.get("id")
-    # Refresh from Deezer when id is provided so preview URL is fresh
     if track_id:
         fresh_track = await get_deezer_track(str(track_id))
         if fresh_track:
@@ -416,15 +496,10 @@ async def handle_webapp_data(message: types.Message):
 async def inline_search(query: types.InlineQuery):
     search_text = query.query.strip()
     if not search_text:
-        await query.answer(
-            results=[],
-            switch_pm_text="🎵 Введи название трека",
-            switch_pm_parameter="inline_hint",
-            cache_time=5,
-        )
-        return
+        tracks = await get_deezer_chart(limit=10)
+    else:
+        tracks = await search_deezer(search_text, limit=15)
 
-    tracks = await search_deezer(search_text, limit=15)
     results = []
     for track in tracks:
         preview_url = track.get("preview", "")
@@ -437,7 +512,7 @@ async def inline_search(query: types.InlineQuery):
                     audio_url=preview_url,
                     title=track["title"],
                     performer=track["artist"]["name"],
-                    audio_duration=track.get("duration", 30),
+                    audio_duration=30,
                 )
             )
         except Exception as e:
@@ -446,8 +521,32 @@ async def inline_search(query: types.InlineQuery):
     await query.answer(results, cache_time=60, is_personal=False)
 
 
-@dp.message(F.text & ~F.text.startswith("/"))
-async def handle_text_search(message: types.Message):
+@dp.message(F.chat.type.in_({"group", "supergroup"}) & F.text & ~F.text.startswith("/"))
+async def handle_group_mention(message: types.Message):
+    text = (message.text or "").strip()
+    if not text or not BOT_USERNAME:
+        return
+
+    mention_re = re.compile(rf"@{re.escape(BOT_USERNAME)}\b", re.IGNORECASE)
+    is_mention = bool(mention_re.search(text))
+    is_reply_to_bot = bool(
+        message.reply_to_message
+        and message.reply_to_message.from_user
+        and message.reply_to_message.from_user.id == message.bot.id
+    )
+
+    if not is_mention and not is_reply_to_bot:
+        return
+
+    cleaned = mention_re.sub("", text).strip()
+    if cleaned:
+        await perform_chat_search(message, cleaned)
+    else:
+        await message.reply("Напиши название трека после упоминания, например: <code>@{} Дима Билан</code>".format(BOT_USERNAME))
+
+
+@dp.message(F.chat.type == "private", F.text & ~F.text.startswith("/"))
+async def handle_private_text_search(message: types.Message):
     query = (message.text or "").strip()
     if query:
         await perform_chat_search(message, query)
@@ -469,13 +568,36 @@ async def on_startup(bot: Bot):
         try:
             await bot.set_chat_menu_button(
                 menu_button=MenuButtonWebApp(
-                    text="🎵 Музыка",
+                    text="🎵 Дима Билайн",
                     web_app=WebAppInfo(url=url),
                 )
             )
             logger.info(f"Menu button set to: {url}")
         except Exception as e:
             logger.error(f"Failed to set menu button: {e}")
+
+    try:
+        await bot.set_my_commands(
+            [
+                BotCommand(command="start", description="Открыть главное меню и Mini App"),
+                BotCommand(command="search", description="Найти трек в чате"),
+                BotCommand(command="chart", description="Популярные треки сейчас"),
+                BotCommand(command="help", description="Справка по командам"),
+            ],
+            scope=BotCommandScopeAllPrivateChats(),
+        )
+        await bot.set_my_commands(
+            [
+                BotCommand(command="search", description="Найти трек для группы"),
+                BotCommand(command="m", description="Быстрый поиск музыки"),
+                BotCommand(command="chart", description="Топ чарта Deezer"),
+                BotCommand(command="help", description="Как пользоваться ботом в группе"),
+            ],
+            scope=BotCommandScopeAllGroupChats(),
+        )
+        logger.info("Bot commands registered for private and group chats")
+    except Exception as e:
+        logger.error(f"Failed to register commands: {e}")
 
 
 async def main():
