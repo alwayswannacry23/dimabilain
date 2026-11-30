@@ -691,7 +691,7 @@ async def api_stream(request: web.Request) -> web.StreamResponse:
             async with session.get(
                 info["url"],
                 headers=upstream_headers,
-                timeout=aiohttp.ClientTimeout(total=120, sock_connect=10),
+                timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=30),
             ) as upstream:
                 resp_headers = {
                     **CORS_HEADERS,
