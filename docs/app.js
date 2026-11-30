@@ -9,7 +9,8 @@
     const urlParams = new URLSearchParams(window.location.search);
     const botUsername = urlParams.get('bot') || 'dimaiblan_bot';
     const supportsInline = urlParams.get('inline') === '1';
-    const apiBase = (urlParams.get('api') || '').replace(/\/+$/, '');
+    const gistId = urlParams.get('gist') || '22f0881682cc5086b7fc4efa9170a863';
+    let apiBase = (urlParams.get('api') || '').replace(/\/+$/, '');
 
     if (tg) {
         tg.ready();
@@ -81,7 +82,7 @@
         rock: { label: 'Альтернатива', fallbackQuery: 'rock' },
     };
 
-    let backendOnline = Boolean(apiBase);
+    let backendOnline = Boolean(apiBase || gistId);
     let tracksCache = [];
     let currentIndex = -1;
     let currentTrack = null;
@@ -97,17 +98,53 @@
         modePill.classList.toggle('is-fallback', !isFullBackend);
         modeLabel.textContent = isFullBackend ? 'Full MP3' : 'Preview';
     }
-    setModeUI(backendOnline);
+    setModeUI(Boolean(apiBase));
 
-    // ---- API & Fallback Catalog Fetchers ----
-    async function apiFetchJson(path) {
+    // ---- API & Tunnel Discovery ----
+    async function refreshApiBaseFromGist() {
+        if (!gistId) return '';
+        try {
+            const resp = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+                cache: 'no-store',
+            });
+            if (!resp.ok) return '';
+            const gist = await resp.json();
+            const raw = gist?.files?.['dimabilain-api.json']?.content;
+            if (!raw) return '';
+            const parsed = JSON.parse(raw);
+            const nextUrl = (parsed?.api || '').replace(/\/+$/, '');
+            if (nextUrl) {
+                apiBase = nextUrl;
+                setModeUI(true);
+            }
+            return nextUrl;
+        } catch (_) {
+            return '';
+        }
+    }
+
+    async function apiFetchJson(path, allowRefresh = true) {
+        if (!apiBase && gistId) {
+            await refreshApiBaseFromGist();
+        }
         if (!apiBase) throw new Error('no_api');
+
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 14000);
         try {
             const resp = await fetch(`${apiBase}${path}`, { signal: ctrl.signal });
             if (!resp.ok) throw new Error(`http_${resp.status}`);
+            setModeUI(true);
             return await resp.json();
+        } catch (err) {
+            if (allowRefresh && gistId) {
+                const prev = apiBase;
+                const next = await refreshApiBaseFromGist();
+                if (next && next !== prev) {
+                    return await apiFetchJson(path, false);
+                }
+            }
+            throw err;
         } finally {
             clearTimeout(timer);
         }
@@ -162,7 +199,7 @@
             let tracks = [];
             let label = action.label || 'Результаты';
 
-            if (backendOnline) {
+            if (backendOnline || apiBase || gistId) {
                 try {
                     const data = action.type === 'preset'
                         ? await apiFetchJson(`/api/chart?preset=${encodeURIComponent(action.preset)}`)
@@ -436,8 +473,26 @@
             }
         });
 
-        audio.addEventListener('error', () => {
+        let retriedTunnel = false;
+        audio.addEventListener('error', async () => {
             if (currentAudio !== audio) return;
+            if (!retriedTunnel && backendOnline && gistId) {
+                retriedTunnel = true;
+                const resumeAt = audio.currentTime || 0;
+                const prevBase = apiBase;
+                const nextBase = await refreshApiBaseFromGist();
+                if (currentAudio !== audio) return;
+                if (nextBase && nextBase !== prevBase) {
+                    audio.src = resolveAudioSrc(track);
+                    audio.addEventListener('loadedmetadata', () => {
+                        if (resumeAt > 1 && Number.isFinite(audio.duration) && resumeAt < audio.duration) {
+                            audio.currentTime = resumeAt;
+                        }
+                    }, { once: true });
+                    audio.play().catch(() => {});
+                    return;
+                }
+            }
             isBuffering = false;
             isPlaying = false;
             syncPlayingUI();

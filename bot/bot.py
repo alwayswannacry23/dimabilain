@@ -48,6 +48,7 @@ load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip()
 API_PORT = int(os.getenv("API_PORT", "8787"))
+GIST_ID = os.getenv("GIST_ID", "").strip()
 PROXY_ENV = (
     os.getenv("PROXY_URL", "").strip()
     or os.getenv("HTTPS_PROXY", "").strip()
@@ -171,6 +172,8 @@ def build_webapp_url() -> str:
         query["inline"] = "1"
     if ACTIVE_API_URL:
         query["api"] = ACTIVE_API_URL
+    if GIST_ID:
+        query["gist"] = GIST_ID
     return urlunparse(parsed._replace(query=urlencode(query)))
 
 
@@ -645,8 +648,7 @@ async def api_ping(request: web.Request) -> web.Response:
 async def api_chart(request: web.Request) -> web.Response:
     preset = request.query.get("preset", "chart").strip()
     if preset in PRESET_QUERIES:
-        query, label = PRESET_QUERIES[preset]
-        tracks = await music.search(query, limit=25)
+        label, tracks = await music.get_preset(preset, limit=25)
         return web.json_response({"ok": True, "label": label, "tracks": tracks})
 
     tracks = await music.get_ru_chart(limit=25, proxy=ACTIVE_PROXY)
@@ -779,6 +781,33 @@ async def sync_menu_button(bot: Bot) -> None:
         logger.error(f"Failed to set menu button: {e}")
 
 
+async def publish_tunnel_to_gist(api_url: str) -> None:
+    if not GIST_ID:
+        return
+    gh_bin = shutil.which("gh")
+    if not gh_bin:
+        return
+    try:
+        payload = json.dumps({
+            "files": {
+                "dimabilain-api.json": {
+                    "content": json.dumps({"api": api_url}),
+                }
+            }
+        })
+        proc = await asyncio.create_subprocess_exec(
+            gh_bin, "api", f"gists/{GIST_ID}", "-X", "PATCH", "--input", "-",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await proc.communicate(payload.encode("utf-8"))
+        if proc.returncode == 0:
+            logger.info(f"Updated discovery Gist {GIST_ID} with {api_url}")
+    except Exception as e:
+        logger.debug(f"Gist update skipped: {e}")
+
+
 async def tunnel_watchdog(bot: Bot) -> None:
     """Keep a free HTTPS tunnel (localhost.run via built-in ssh) alive for TMA full streaming."""
     global ACTIVE_API_URL
@@ -793,7 +822,7 @@ async def tunnel_watchdog(bot: Bot) -> None:
             proc = await asyncio.create_subprocess_exec(
                 ssh_bin,
                 "-o", "StrictHostKeyChecking=no",
-                "-o", "ServerAliveInterval=30",
+                "-o", "ServerAliveInterval=25",
                 "-o", "ServerAliveCountMax=3",
                 "-R", f"80:127.0.0.1:{API_PORT}",
                 "nokey@localhost.run",
@@ -817,6 +846,7 @@ async def tunnel_watchdog(bot: Bot) -> None:
                             if new_url != ACTIVE_API_URL:
                                 ACTIVE_API_URL = new_url
                                 logger.info(f"HTTPS TMA API tunnel live: {ACTIVE_API_URL}")
+                                asyncio.create_task(publish_tunnel_to_gist(new_url))
                                 await sync_menu_button(bot)
                     except json.JSONDecodeError:
                         pass
