@@ -10,6 +10,7 @@ venv/
 # Environment
 .env
 *.env.local
+bot/track_cache.json
 
 # IDE
 .vscode/
